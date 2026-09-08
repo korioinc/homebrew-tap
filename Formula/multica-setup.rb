@@ -3,8 +3,8 @@ class MulticaSetup < Formula
 
   desc "Declarative workspace resource synchronization for Multica"
   homepage "https://github.com/korioinc/multica-setup"
-  url "https://github.com/korioinc/multica-setup/archive/refs/tags/0.1.5.tar.gz"
-  sha256 "da4f54ab179394ca51ff4333f77f2733a573f413073cb1503cb13a05e29b85be"
+  url "https://github.com/korioinc/multica-setup/archive/refs/tags/0.1.6.tar.gz"
+  sha256 "c83ebcac90ed74352346ca83578f61fde2dd7932af3618322d26ea125bcbfd08"
 
   depends_on "python@3.14"
 
