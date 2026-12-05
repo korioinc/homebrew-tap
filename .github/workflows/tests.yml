@@ -56,7 +56,7 @@ jobs:
 
       - run: brew test-bot --only-tap-syntax
 
-      - run: brew test-bot --only-formulae multica-setup openbot-setup
+      - run: brew test-bot --only-formulae --testing-formulae=korioinc/tap/multica-setup,korioinc/tap/openbot-setup
 
       - name: Upload bottles as artifacts
         if: always()
