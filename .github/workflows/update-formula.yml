@@ -5,6 +5,15 @@ on:
     - cron: '37 */6 * * *'
   workflow_dispatch:
     inputs:
+      formula:
+        description: Formula to update (default all)
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - multica-setup
+          - openbot-setup
       version:
         description: Published stable semantic version tag, for example 0.1.2 (optional)
         required: false
@@ -19,7 +28,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: update-multica-setup-formula
+  group: update-homebrew-tap-formulae
   cancel-in-progress: false
 
 defaults:
@@ -31,94 +40,122 @@ jobs:
     if: github.repository == 'korioinc/homebrew-tap'
     runs-on: macos-26
     env:
+      REQUESTED_FORMULA: ${{ inputs.formula }}
       REQUESTED_VERSION: ${{ inputs.version }}
       REQUESTED_TAG: ${{ inputs.tag }}
-      SOURCE_REPOSITORY: korioinc/multica-setup
     steps:
-      - name: Resolve release
-        id: release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [[ -n "$REQUESTED_VERSION" || -n "$REQUESTED_TAG" ]]; then
-            if [[ -z "$REQUESTED_VERSION" || -z "$REQUESTED_TAG" ]]; then
-              echo "error: version and tag must be provided together" >&2
-              exit 1
-            fi
-            version="$REQUESTED_VERSION"
-            tag="$REQUESTED_TAG"
-          else
-            tag=$(gh api "repos/$SOURCE_REPOSITORY/releases?per_page=100" \
-              --jq '[.[] | select(.draft == false and .prerelease == false)][0].tag_name // ""')
-            if [[ -z "$tag" ]]; then
-              echo "No published release is available yet."
-              echo "available=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            version="$tag"
-          fi
-
-          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "error: version must be a stable semantic version (x.y.z)" >&2
-            exit 1
-          fi
-
-          if [[ "$tag" != "$version" ]]; then
-            echo "error: tag must equal version exactly and must not use a v prefix" >&2
-            exit 1
-          fi
-
-          source_url="https://github.com/$SOURCE_REPOSITORY.git"
-          if ! git ls-remote --exit-code --refs "$source_url" "refs/tags/$tag" >/dev/null; then
-            echo "error: published tag $tag does not exist in $SOURCE_REPOSITORY" >&2
-            exit 1
-          fi
-
-          {
-            echo "version=$version"
-            echo "tag=$tag"
-            echo "available=true"
-          } >> "$GITHUB_OUTPUT"
-
       - name: Set up Homebrew
         id: set-up-homebrew
-        if: steps.release.outputs.available == 'true'
         uses: Homebrew/actions/setup-homebrew@a657b8b0cd35d0f65cce41fce9b24cf054b49869 # 2026.08.24.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pin update base to main
-        if: steps.release.outputs.available == 'true'
         run: |
           git fetch origin main
           git checkout --force -B main origin/main
 
-      - name: Download and verify source archive
-        id: source
-        if: steps.release.outputs.available == 'true'
+      - name: Update formulae
         env:
-          VERSION: ${{ steps.release.outputs.version }}
-          TAG: ${{ steps.release.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
         run: |
-          archive_url="https://github.com/$SOURCE_REPOSITORY/archive/refs/tags/$TAG.tar.gz"
-          archive_path="$RUNNER_TEMP/multica-setup-$VERSION.tar.gz"
+          requested_formula="${REQUESTED_FORMULA:-all}"
+          if [[ -n "$REQUESTED_VERSION" || -n "$REQUESTED_TAG" ]]; then
+            if [[ -z "$REQUESTED_VERSION" || -z "$REQUESTED_TAG" ]]; then
+              echo "error: version and tag must be provided together" >&2
+              exit 1
+            fi
+            if [[ "$requested_formula" == "all" ]]; then
+              echo "error: formula must be specified when version and tag are provided" >&2
+              exit 1
+            fi
+          fi
 
-          curl --fail --location --retry 5 --retry-all-errors \
-            --output "$archive_path" "$archive_url"
+          case "$requested_formula" in
+            all)
+              formulae=(multica-setup openbot-setup)
+              ;;
+            multica-setup|openbot-setup)
+              formulae=("$requested_formula")
+              ;;
+            *)
+              echo "error: unsupported formula: $requested_formula" >&2
+              exit 1
+              ;;
+          esac
 
-          package_version=$(python3 - "$archive_path" <<'PY'
+          updated=false
+          mkdir -p Formula
+
+          for formula_name in "${formulae[@]}"; do
+            case "$formula_name" in
+              multica-setup)
+                source_repo="korioinc/multica-setup"
+                package_name="multica_setup"
+                class_name="MulticaSetup"
+                formula_desc="Declarative workspace resource synchronization for Multica"
+                ;;
+              openbot-setup)
+                source_repo="korioinc/openbot-setup"
+                package_name="openbot_setup"
+                class_name="OpenbotSetup"
+                formula_desc="Declarative configuration management for OpenBot"
+                ;;
+            esac
+
+            echo "=== Checking $formula_name ($source_repo) ==="
+            if [[ -n "$REQUESTED_VERSION" ]]; then
+              version="$REQUESTED_VERSION"
+              tag="$REQUESTED_TAG"
+            else
+              tag=$(gh api "repos/$source_repo/releases?per_page=100" \
+                --jq '[.[] | select(.draft == false and .prerelease == false)][0].tag_name // ""')
+              if [[ -z "$tag" ]]; then
+                echo "No published release is available for $formula_name yet."
+                continue
+              fi
+              version="$tag"
+            fi
+
+            if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "error: version must be a stable semantic version (x.y.z)" >&2
+              exit 1
+            fi
+
+            if [[ "$tag" != "$version" ]]; then
+              echo "error: tag must equal version exactly and must not use a v prefix" >&2
+              exit 1
+            fi
+
+            source_url="https://github.com/$source_repo.git"
+            if ! git ls-remote --exit-code --refs "$source_url" "refs/tags/$tag" >/dev/null; then
+              echo "error: published tag $tag does not exist in $source_repo" >&2
+              exit 1
+            fi
+
+            archive_url="https://github.com/$source_repo/archive/refs/tags/$tag.tar.gz"
+            archive_path="$RUNNER_TEMP/$formula_name-$version.tar.gz"
+
+            curl --fail --location --retry 5 --retry-all-errors \
+              --output "$archive_path" "$archive_url"
+
+            package_version=$(python3 - "$archive_path" "$package_name" <<'PY'
           import ast
           import pathlib
           import sys
           import tarfile
 
-          with tarfile.open(sys.argv[1], mode="r:gz") as archive:
+          archive_file = sys.argv[1]
+          package_dir = sys.argv[2]
+
+          with tarfile.open(archive_file, mode="r:gz") as archive:
               candidates = [
                   member
                   for member in archive.getmembers()
                   if member.isfile()
                   and pathlib.PurePosixPath(member.name).parts[-2:]
-                  == ("multica_setup", "__init__.py")
+                  == (package_dir, "__init__.py")
               ]
               if len(candidates) != 1:
                   raise SystemExit(
@@ -141,72 +178,68 @@ jobs:
           else:
               raise SystemExit("error: __version__ is missing from the release archive")
           PY
-          )
+            )
 
-          if [[ "$package_version" != "$VERSION" ]]; then
-            echo "error: tag version $VERSION does not match package version $package_version" >&2
-            exit 1
-          fi
-
-          sha256=$(shasum -a 256 "$archive_path" | awk '{print $1}')
-          {
-            echo "archive_url=$archive_url"
-            echo "sha256=$sha256"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Refuse unsafe version replacement
-        if: steps.release.outputs.available == 'true'
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
-          ARCHIVE_SHA256: ${{ steps.source.outputs.sha256 }}
-        run: |
-          formula="Formula/multica-setup.rb"
-          if [[ ! -f "$formula" ]]; then
-            exit 0
-          fi
-
-          current_tag=$(sed -nE \
-            's#^  url ".*/tags/(v?[0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz"$#\1#p' "$formula")
-          current_version="${current_tag#v}"
-          current_sha256=$(awk -F'"' '/^  sha256 / { print $2; exit }' "$formula")
-          if [[ -z "$current_version" || -z "$current_sha256" ]]; then
-            echo "error: existing formula version or SHA-256 could not be read" >&2
-            exit 1
-          fi
-
-          if [[ "$VERSION" == "$current_version" ]]; then
-            if [[ "$ARCHIVE_SHA256" != "$current_sha256" ]]; then
-              echo "error: refusing to replace $VERSION with a different archive SHA-256" >&2
+            if [[ "$package_version" != "$version" ]]; then
+              echo "error: tag version $version does not match package version $package_version" >&2
               exit 1
             fi
-            echo "Formula already contains $VERSION with the expected SHA-256."
-            exit 0
-          fi
 
-          newest=$(printf '%s\n%s\n' "$current_version" "$VERSION" | sort -V | tail -n 1)
-          if [[ "$newest" != "$VERSION" ]]; then
-            echo "error: refusing formula downgrade from $current_version to $VERSION" >&2
-            exit 1
-          fi
+            sha256=$(shasum -a 256 "$archive_path" | awk '{print $1}')
+            formula_path="Formula/$formula_name.rb"
 
-      - name: Render formula
-        if: steps.release.outputs.available == 'true'
-        env:
-          ARCHIVE_URL: ${{ steps.source.outputs.archive_url }}
-          ARCHIVE_SHA256: ${{ steps.source.outputs.sha256 }}
-        run: |
-          mkdir -p Formula
-          python3 - <<'PY'
+            if [[ -f "$formula_path" ]]; then
+              current_tag=$(sed -nE \
+                's#^  url ".*/tags/(v?[0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz"$#\1#p' "$formula_path")
+              current_version="${current_tag#v}"
+              current_sha256=$(awk -F'"' '/^  sha256 / { print $2; exit }' "$formula_path")
+              if [[ -z "$current_version" || -z "$current_sha256" ]]; then
+                echo "error: existing formula version or SHA-256 could not be read" >&2
+                exit 1
+              fi
+
+              if [[ "$version" == "$current_version" ]]; then
+                if [[ "$sha256" != "$current_sha256" ]]; then
+                  echo "error: refusing to replace $formula_name $version with a different archive SHA-256" >&2
+                  exit 1
+                fi
+                echo "Formula $formula_name already contains $version with the expected SHA-256."
+                continue
+              fi
+
+              newest=$(printf '%s\n%s\n' "$current_version" "$version" | sort -V | tail -n 1)
+              if [[ "$newest" != "$version" ]]; then
+                echo "error: refusing formula downgrade for $formula_name from $current_version to $version" >&2
+                exit 1
+              fi
+            fi
+
+            FORMULA_PATH="$formula_path" \
+            FORMULA_NAME="$formula_name" \
+            CLASS_NAME="$class_name" \
+            FORMULA_DESC="$formula_desc" \
+            SOURCE_REPO="$source_repo" \
+            ARCHIVE_URL="$archive_url" \
+            ARCHIVE_SHA256="$sha256" \
+            python3 - <<'PY'
           import os
           import pathlib
+          import textwrap
 
+          formula_path = os.environ["FORMULA_PATH"]
+          formula_name = os.environ["FORMULA_NAME"]
+          class_name = os.environ["CLASS_NAME"]
+          formula_desc = os.environ["FORMULA_DESC"]
+          source_repo = os.environ["SOURCE_REPO"]
           archive_url = os.environ["ARCHIVE_URL"]
           archive_sha256 = os.environ["ARCHIVE_SHA256"]
-          formula = f'''class MulticaSetup < Formula
+
+          formula = textwrap.dedent(f"""\
+          class {class_name} < Formula
             include Language::Python::Virtualenv
 
-            desc "Declarative workspace resource synchronization for Multica"
-            homepage "https://github.com/korioinc/multica-setup"
+            desc "{formula_desc}"
+            homepage "https://github.com/{source_repo}"
             url "{archive_url}"
             sha256 "{archive_sha256}"
 
@@ -217,37 +250,30 @@ jobs:
             end
 
             test do
-              assert_match version.to_s, shell_output("#{{bin}}/multica-setup --version")
+              assert_match version.to_s, shell_output("#{{bin}}/{formula_name} --version")
             end
           end
-          '''
-          pathlib.Path("Formula/multica-setup.rb").write_text(formula, encoding="utf-8")
+          """)
+          pathlib.Path(formula_path).write_text(formula, encoding="utf-8")
           PY
 
-      - name: Validate formula
-        if: steps.release.outputs.available == 'true'
-        env:
-          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
-        run: |
-          brew style Formula/multica-setup.rb
-          brew audit --strict --online "$TAP_NAME/multica-setup"
-          brew install --build-from-source "$TAP_NAME/multica-setup"
-          brew test "$TAP_NAME/multica-setup"
+            brew style "$formula_path"
+            brew audit --strict --online "$TAP_NAME/$formula_name"
+            brew install --build-from-source "$TAP_NAME/$formula_name"
+            brew test "$TAP_NAME/$formula_name"
 
-      - name: Commit formula update
-        if: steps.release.outputs.available == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.release.outputs.version }}
-        run: |
-          git add Formula/multica-setup.rb
-          if git diff --cached --quiet; then
-            echo "Formula is already up to date."
-            exit 0
+            git add "$formula_path"
+            if ! git diff --cached --quiet; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git commit -m "$formula_name $version"
+              updated=true
+            fi
+          done
+
+          if [[ "$updated" == "true" ]]; then
+            git push origin HEAD:main
+            gh workflow run tests.yml --ref main
+          else
+            echo "All selected formulae are already up to date."
           fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "multica-setup $VERSION"
-          git push origin HEAD:main
-          gh workflow run tests.yml --ref main
