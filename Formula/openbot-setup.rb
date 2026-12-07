@@ -3,8 +3,8 @@ class OpenbotSetup < Formula
 
   desc "Declarative configuration management for OpenBot"
   homepage "https://github.com/korioinc/openbot-setup"
-  url "https://github.com/korioinc/openbot-setup/archive/refs/tags/0.1.0.tar.gz"
-  sha256 "33a9a5c16860e5b976ca80518f82bf82b1b204a757f2489eec5d571a7aaed7af"
+  url "https://github.com/korioinc/openbot-setup/archive/refs/tags/0.1.3.tar.gz"
+  sha256 "67f06bb2f15fcf4fa5ceb33c4e822addee4c19ba2f96c00de638142c6a247bdd"
 
   depends_on "python@3.14"
 
